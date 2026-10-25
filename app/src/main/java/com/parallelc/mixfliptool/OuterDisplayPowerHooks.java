@@ -18,7 +18,7 @@ import java.lang.reflect.Method;
 
 final class OuterDisplayPowerHooks {
     static final String ACTION = "com.parallelc.mixfliptool.OUTER_POWER";
-    static final int PROTOCOL = 4;
+    static final int PROTOCOL = 5;
     static final int PENDING = 3;
     static final String GESTURE_ACTION = "com.parallelc.mixfliptool.OUTER_GESTURE";
     private static final String TAG = "MixFlipPower";
@@ -39,6 +39,8 @@ final class OuterDisplayPowerHooks {
     private static PowerManager.WakeLock drawLock;
     private static volatile boolean active;
     private static volatile boolean sleeping;
+    private static boolean continuousRefresh;
+    private static boolean primaryInteractive;
     private static int dozeState = 4;
     private static volatile int displayId = -1;
     private static Object touch;
@@ -47,6 +49,7 @@ final class OuterDisplayPowerHooks {
     private static final Runnable finishDraw = () -> {
         try {
             synchronized (field(service, "mLock")) {
+                if (active && sleeping && idleDozeState() == 3) return;
                 if (drawLock != null && drawLock.isHeld()) drawLock.release();
             }
         } catch (Throwable error) { Log.e(TAG, "Unable to release outer draw lock", error); }
@@ -55,15 +58,34 @@ final class OuterDisplayPowerHooks {
         try {
             synchronized (field(service, "mLock")) {
                 if (!active || !sleeping || targetGroup() == null) return;
-                dozeState = 4;
-                updatePower();
-                Log.i(TAG, "outer group=" + groupId + " DOZE_SUSPEND");
+                int next = idleDozeState();
+                boolean changed = dozeState != next;
+                dozeState = next;
+                if (next == 3 && !drawLock.isHeld()) drawLock.acquire();
+                else if (next == 4 && drawLock.isHeld()) drawLock.release();
+                if (changed) {
+                    updatePower();
+                    Log.i(TAG, "outer group=" + groupId + (next == 3 ? " DOZE_ACTIVE" : " DOZE_SUSPEND"));
+                }
             }
         } catch (Throwable error) { Log.e(TAG, "Unable to suspend outer display", error); }
     };
 
     interface Callback { void run(Object instance, Object[] args) throws Throwable; }
     interface Hooks { void add(Method method, boolean after, Callback callback) throws Throwable; }
+
+    static int idleDozeState(boolean updating, int primaryWakefulness) {
+        return updating || primaryWakefulness == 1 || primaryWakefulness == 2 ? 3 : 4;
+    }
+
+    private static int primaryWakefulness() throws Throwable {
+        Object primary = ((SparseArray<?>) field(service, "mPowerGroups")).get(0);
+        return primary == null ? 0 : (int) call(primary, "getWakefulnessLocked");
+    }
+
+    private static int idleDozeState() throws Throwable {
+        return idleDozeState(continuousRefresh, primaryWakefulness());
+    }
 
     static synchronized void install(ClassLoader loader, Hooks hooks) throws Throwable {
         if (installed || !"bixi".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 37) return;
@@ -115,6 +137,17 @@ final class OuterDisplayPowerHooks {
             }
         });
         hooks.add(update, false, (instance, args) -> {
+            if (ready && prepared && presentationLayout && active && sleeping &&
+                    (int) call(instance, "getGroupId") == 0) {
+                int wakefulness = (int) call(instance, "getWakefulnessLocked");
+                boolean interactive = wakefulness == 1 || wakefulness == 2;
+                if (interactive != primaryInteractive) {
+                    primaryInteractive = interactive;
+                    // Apply outside this power pass so an inner-screen wake cannot recursively update the same groups.
+                    handler.removeCallbacks(suspend);
+                    handler.post(suspend);
+                }
+            }
             if (!ready || !prepared || !presentationLayout || !active || !sleeping || groupId <= 0
                     || (int) call(instance, "getGroupId") != groupId) return;
             // Override only this group's Dream-equivalent request; the main display keeps its own AOD policy.
@@ -166,6 +199,9 @@ final class OuterDisplayPowerHooks {
                                     boolean transition = first || dim != sleeping;
                                     active = true;
                                     sleeping = dim;
+                                    continuousRefresh = dim && intent.getBooleanExtra("continuousRefresh", false);
+                                    int primaryState = primaryWakefulness();
+                                    primaryInteractive = primaryState == 1 || primaryState == 2;
                                     handler.post(OuterDisplayPowerHooks::updateTouchGesture);
                                     ensureLocks();
                                     handler.removeCallbacks(suspend);
@@ -180,10 +216,14 @@ final class OuterDisplayPowerHooks {
                                         // opposite to PMS's mLock -> token order here. Keep expiry on this same handler.
                                         handler.removeCallbacks(finishDraw);
                                         if (!drawLock.isHeld()) drawLock.acquire();
-                                        handler.postDelayed(finishDraw, 300L);
+                                        // A suspended secondary output can fail HWC preparation while the primary is drawing.
+                                        // Keep Doze stable for an interactive primary or streaming AOD, rather than cycling it per frame.
+                                        if (idleDozeState() == 4) handler.postDelayed(finishDraw, 300L);
                                         handler.postDelayed(suspend, transition ? 6000L : 300L);
                                     } else {
                                         if (!brightLock.isHeld()) brightLock.acquire();
+                                        handler.removeCallbacks(finishDraw);
+                                        if (drawLock.isHeld()) drawLock.release();
                                         if (dozeLock.isHeld()) dozeLock.release();
                                         call(service, "wakePowerGroupLocked", target, SystemClock.uptimeMillis(), 2,
                                                 "MixFlipTool:outer", 1000, "android", 1000);
@@ -239,6 +279,7 @@ final class OuterDisplayPowerHooks {
         if (handler != null) handler.removeCallbacks(suspend);
         if (handler != null) handler.removeCallbacks(finishDraw);
         active = false;
+        continuousRefresh = false;
         if (handler != null) handler.post(OuterDisplayPowerHooks::updateTouchGesture);
         for (PowerManager.WakeLock lock : new PowerManager.WakeLock[]{drawLock, brightLock, dozeLock}) {
             if (lock != null && lock.isHeld()) lock.release();

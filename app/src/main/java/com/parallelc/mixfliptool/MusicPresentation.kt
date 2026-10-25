@@ -154,6 +154,15 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
         window?.let {
             val attributes = it.attributes
             attributes.screenBrightness = if (sleeping) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            val refreshRate = if (sleeping) 60f else 120f
+            val currentMode = display.mode
+            attributes.preferredDisplayModeId = display.supportedModes.firstOrNull { mode ->
+                mode.physicalWidth == currentMode.physicalWidth && mode.physicalHeight == currentMode.physicalHeight &&
+                    kotlin.math.abs(mode.refreshRate - refreshRate) < 1f
+            }?.modeId ?: 0
+            attributes.preferredRefreshRate = refreshRate
+            WindowManager.LayoutParams::class.java.getField("preferredMinDisplayRefreshRate").setFloat(attributes, refreshRate)
+            WindowManager.LayoutParams::class.java.getField("preferredMaxDisplayRefreshRate").setFloat(attributes, refreshRate)
             it.attributes = attributes
         }
     }
@@ -389,7 +398,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                     val dx = event.x - downX
                     val dy = event.y - downY
                     if (kotlin.math.abs(dx) > 90f * resources.displayMetrics.density && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.4f) {
-                        if (!isSleeping()) onTrackCommand(musicSwipeCommand(dx))
+                        if (!isSleeping()) onTrackCommand(musicSwipeCommand(dx, invertedProgress >= .5f))
                     }
                     return true
                 }
@@ -727,7 +736,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
             }
             paint.color = Color.BLACK
             canvas.drawRoundRect(cameraBounds, cameraBounds.width()/2, cameraBounds.width()/2, paint)
-            if (awakeProgress > 0f || transition != null) postInvalidateDelayed(33L)
+            if (awakeProgress > 0f || transition != null) postInvalidateOnAnimation()
         }
 
         private fun drawLyrics(canvas: Canvas, scale: Float, fontScale: Float) {

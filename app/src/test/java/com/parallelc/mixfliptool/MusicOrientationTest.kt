@@ -34,10 +34,12 @@ class MusicOrientationTest {
         }
     }
 
-    @Test fun normalSwipesKeepTheRepositoryBehaviorAndInvertedSwipesKeepTheConfirmedBehavior() {
+    @Test fun swipesFollowTheVisibleDirectionInBothOrientations() {
         // Positive window X is a visible swipe left when the phone is inverted.
-        assertEquals("next", musicSwipeCommand(-400f))
-        assertEquals("previous", musicSwipeCommand(400f))
+        assertEquals("next", musicSwipeCommand(-400f, false))
+        assertEquals("previous", musicSwipeCommand(400f, false))
+        assertEquals("previous", musicSwipeCommand(-400f, true))
+        assertEquals("next", musicSwipeCommand(400f, true))
     }
 
     @Test fun theInvertedButtonsMatchTheirVisibleIcons() {

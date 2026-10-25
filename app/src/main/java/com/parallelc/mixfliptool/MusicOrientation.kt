@@ -16,8 +16,10 @@ internal fun musicCoverGravity(y: Float, z: Float, hingeDegrees: Float): Pair<Fl
 internal fun musicVerticalOffset(top: Float, bottom: Float, height: Float, progress: Float): Float =
     (height - top - bottom) * progress
 
-internal fun musicSwipeCommand(dx: Float): String =
-    if (dx < 0f) "next" else "previous"
+internal fun musicSwipeCommand(dx: Float, inverted: Boolean): String {
+    val visibleDx = if (inverted) -dx else dx
+    return if (visibleDx < 0f) "next" else "previous"
+}
 
 internal fun musicButtonCommand(command: String, inverted: Boolean): String =
     if (!inverted) command else when (command) {

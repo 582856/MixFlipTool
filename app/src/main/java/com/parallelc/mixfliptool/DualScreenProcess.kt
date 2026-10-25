@@ -113,7 +113,9 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
         val layoutReady = controller.update(wanted, screen::prepare)
         val dimmed = if (presentationState.exiting) lastDimmed else displayState.dimmed
         active = layoutReady && presentationState.ready
-        if (active) active = screen.update(dimmed, refresh || presentationState.exiting && !wasExiting)
+        // Even a static Presentation can submit frames; suspending it makes this panel's HWC preparation fail.
+        if (active) active = screen.update(dimmed, refresh || presentationState.exiting && !wasExiting,
+            dimmed)
         else if (!controller.hasRequest) screen.restore()
         if (active) lastDimmed = dimmed
         snapshot.put("active", active).put("playing", playing).put("dimmed", dimmed)
@@ -139,19 +141,22 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
         private var prepared = false
         private var displayId = Display.INVALID_DISPLAY
         private var dimmed: Boolean? = null
+        private var continuousRefresh: Boolean? = null
 
         fun prepare() {
             dimmed = null
+            continuousRefresh = null
             if (prepared) return
             send("prepare")
             prepared = true
         }
 
-        private fun send(command: String, sleeping: Boolean = true): Boolean {
+        private fun send(command: String, sleeping: Boolean = true, continuous: Boolean = false): Boolean {
             val done = java.util.concurrent.CountDownLatch(1)
             var result = 0
             val intent = android.content.Intent(OuterDisplayPowerHooks.ACTION).setPackage("android")
                 .putExtra("command", command).putExtra("display", displayId).putExtra("sleeping", sleeping)
+                .putExtra("continuousRefresh", continuous)
                 .putExtras(android.os.Bundle().apply { putBinder("owner", owner) })
             context.sendOrderedBroadcast(intent, android.Manifest.permission.DUMP, object : android.content.BroadcastReceiver() {
                 override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
@@ -162,24 +167,26 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
             check(done.await(3, java.util.concurrent.TimeUnit.SECONDS) &&
                 (result == OuterDisplayPowerHooks.PROTOCOL || command == "state" && result == OuterDisplayPowerHooks.PENDING)) {
                 if (result == 2) "请重启手机，以加载外屏电源死锁修复"
+                else if (result == 4) "请重启手机，以加载外屏刷新调度修复"
                 else "外屏独立电源未连接，请在 LSPosed 勾选系统框架和系统界面后重启手机"
             }
             return result == OuterDisplayPowerHooks.PROTOCOL
         }
 
-        fun update(sleeping: Boolean, refresh: Boolean): Boolean {
+        fun update(sleeping: Boolean, refresh: Boolean, continuous: Boolean): Boolean {
             val display = displays.displays.firstOrNull {
                 it.displayId != Display.DEFAULT_DISPLAY && displayType.invoke(it) == 1
             } ?: return false
             check(prepared)
-            val changed = displayId != display.displayId || sleeping != dimmed
+            val changed = displayId != display.displayId || sleeping != dimmed || continuous != continuousRefresh
             displayId = display.displayId
             // Draw the information page before suspending the panel, and briefly resume for new metadata.
-            if ((changed || sleeping && refresh) && !send("state", sleeping)) {
+            if ((changed || sleeping && refresh && !continuous) && !send("state", sleeping, continuous)) {
                 dimmed = null
                 return false
             }
             dimmed = sleeping
+            continuousRefresh = continuous
             // Flip 2 uses the vendor's low-brightness AOD preset, independently of normal backlight.
             // The system DisplayPowerController now owns brightness and panel transitions.
             return true
@@ -195,6 +202,7 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
             }
             displayId = Display.INVALID_DISPLAY
             dimmed = null
+            continuousRefresh = null
         }
     }
 
