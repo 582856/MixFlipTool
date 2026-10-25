@@ -104,7 +104,7 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
             displayOptions.shows(MusicDisplayOptions.CONTROLS, true) && playing,
             if (displayState.dimmed && playing && displayOptions.shows(MusicDisplayOptions.RHYTHM, true)) now / 250L else 0L
         ).joinToString("\u0000")
-        val refresh = newTrackKey != trackKey || snapshot.has("art") || newDisplayKey != displayRefreshKey
+        val refresh = command == "redraw" || newTrackKey != trackKey || snapshot.has("art") || newDisplayKey != displayRefreshKey
         displayRefreshKey = newDisplayKey
         trackKey = newTrackKey
         val wasExiting = presentationState.exiting
@@ -161,7 +161,8 @@ internal class DualScreenController(context: android.content.Context) : AutoClos
             }, android.os.Handler(Looper.getMainLooper()), 0, null, null)
             check(done.await(3, java.util.concurrent.TimeUnit.SECONDS) &&
                 (result == OuterDisplayPowerHooks.PROTOCOL || command == "state" && result == OuterDisplayPowerHooks.PENDING)) {
-                "外屏独立电源未连接，请在 LSPosed 勾选系统框架和系统界面后重启手机"
+                if (result == 2) "请重启手机，以加载外屏电源死锁修复"
+                else "外屏独立电源未连接，请在 LSPosed 勾选系统框架和系统界面后重启手机"
             }
             return result == OuterDisplayPowerHooks.PROTOCOL
         }

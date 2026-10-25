@@ -14,6 +14,10 @@ import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.ShapeDrawable
 import android.graphics.drawable.shapes.PathShape
 import android.icu.text.BreakIterator
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
 import android.text.Layout
 import android.text.StaticLayout
@@ -154,7 +158,98 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
         }
     }
 
-    private class MusicView(context: Context, private val onSleepChanged: (Boolean) -> Unit) : FrameLayout(context) {
+    private class MusicView(context: Context, private val onSleepChanged: (Boolean) -> Unit) : FrameLayout(context), SensorEventListener {
+        private val sensors = context.getSystemService(SensorManager::class.java)
+        private val hingeSensor = if (android.os.Build.DEVICE == "bixi") sensors.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE) else null
+        private val nativeGravitySensor = if (hingeSensor != null) sensors.getSensorList(Sensor.TYPE_ALL)
+            .firstOrNull { it.stringType == "qti.sensor.accel" } else null
+        private val orientationSensor = nativeGravitySensor ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            ?: sensors.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        private var hingeDegrees: Float? = null
+        private val orientation = MusicOrientation()
+        private var invertedProgress = 0f
+        private var orientationAlpha = 1f
+        private var orientationAnimation: ValueAnimator? = null
+        private val baseCoverRect = RectF()
+        private val baseLyricRect = RectF()
+        private var invertedLyricExtra = 0f
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (nativeGravitySensor != null) hingeSensor?.let { sensors.registerListener(this, it, 200_000) }
+            orientationSensor?.let { sensors.registerListener(this, it, 200_000) }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+        override fun onSensorChanged(event: SensorEvent) {
+            if (event.sensor.type == Sensor.TYPE_HINGE_ANGLE) {
+                event.values.firstOrNull()?.takeIf { it.isFinite() && it in 0f..180f }?.let { hingeDegrees = it }
+                return
+            }
+            if (event.values.size < 3) return
+            // Use the upper-half sensor's native axes; Display.rotation already accounts for the cover's mounting.
+            // On bixi the primary accelerometer follows the cover half, while qti.sensor.accel follows the lower half.
+            // Its upright +Y already matches the repository layout, so the display's fixed mounting rotation must not be subtracted again.
+            // The primary sensor reverses Y/Z when the outer panel wakes; reconstruct cover gravity from the mode-independent raw sensor instead.
+            val coverGravity = if (nativeGravitySensor != null)
+                musicCoverGravity(event.values[1], event.values[2], hingeDegrees ?: return)
+                else event.values[1] to event.values[2]
+            if (!orientation.update(event.values[0], coverGravity.first, coverGravity.second,
+                    if (nativeGravitySensor != null) 0 else display?.rotation ?: 0,
+                    event.timestamp / 1_000_000L)) return
+            orientationAnimation?.let { orientationAnimation = null; it.cancel() }
+            var refreshedMidway = false
+            val animation = ValueAnimator.ofFloat(invertedProgress, if (orientation.degrees == 180) 1f else 0f).apply {
+                duration = 420L
+                interpolator = PathInterpolator(.2f, 0f, .2f, 1f)
+                addUpdateListener {
+                    invertedProgress = it.animatedValue as Float
+                    orientationAlpha = kotlin.math.abs(invertedProgress * 2f - 1f)
+                    updateOrientationLayout()
+                    updateRhythmVisibility()
+                    invalidate()
+                    if (!refreshedMidway && kotlin.math.abs(invertedProgress - if (orientation.degrees == 180) 1f else 0f) < .5f) {
+                        refreshedMidway = true
+                        onTrackCommand("redraw")
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (orientationAnimation !== animation) return
+                        orientationAnimation = null
+                        orientationAlpha = 1f
+                        updateRhythmVisibility()
+                        invalidate()
+                        onTrackCommand("redraw")
+                    }
+                })
+            }
+            orientationAnimation = animation
+            animation.start()
+            onTrackCommand("redraw")
+            android.util.Log.i("MixFlipModule", "outer layout=${orientation.degrees} sensor=${event.sensor.name} hinge=$hingeDegrees coverGravity=$coverGravity sleeping=$sleeping")
+        }
+
+        private fun updateOrientationLayout() {
+            coverRect.set(baseCoverRect)
+            val extra = invertedLyricExtra * invertedProgress
+            coverRect.offset(0f, musicVerticalOffset(baseCoverRect.top, baseCoverRect.bottom, height.toFloat(), invertedProgress) + extra)
+            val room = (baseCoverRect.top - 80f * width / 1208f).coerceAtLeast(0f)
+            val shrink = (invertedLyricExtra - room).coerceIn(0f, baseCoverRect.width() / 2f) * invertedProgress
+            coverRect.inset(shrink / 2f, 0f)
+            coverRect.bottom -= shrink
+            lyricRect.set(baseLyricRect)
+            lyricRect.offset(0f, musicVerticalOffset(baseLyricRect.top, baseLyricRect.bottom, height.toFloat(), invertedProgress))
+            lyricRect.bottom += extra
+            controls.forEach {
+                it.translationY = musicVerticalOffset(it.top.toFloat(), it.bottom.toFloat(), height.toFloat(), invertedProgress)
+            }
+            controls[1].rotation = 180f * invertedProgress
+            controls[0].contentDescription = if (invertedProgress >= .5f) "下一首" else "上一首"
+            controls[2].contentDescription = if (invertedProgress >= .5f) "上一首" else "下一首"
+        }
+
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private var systemTypeface = TextView(context).typeface
@@ -217,7 +312,8 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                     }, GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) })
                 visibility = INVISIBLE
                 setOnClickListener {
-                    if (contentVisible && displayOptions.shows(MusicDisplayOptions.CONTROLS, sleeping)) onTrackCommand(command)
+                    if (contentVisible && displayOptions.shows(MusicDisplayOptions.CONTROLS, sleeping))
+                        onTrackCommand(musicButtonCommand(command, invertedProgress >= .5f))
                 }
             }
         }
@@ -266,17 +362,18 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
 
         // Consume the whole gesture so touches never operate an app underneath the display-only page.
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (orientationAnimation != null) return true
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 controlGesture = contentVisible && controls.any {
                     it.visibility == VISIBLE && it.isEnabled &&
-                        event.x >= it.left && event.x < it.right && event.y >= it.top && event.y < it.bottom
+                        event.x >= it.left && event.x < it.right && event.y >= it.top + it.translationY && event.y < it.bottom + it.translationY
                 }
                 if (controlGesture) onTrackCommand("touch")
             }
             return !controlGesture
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (!contentVisible) return true
+            if (!contentVisible || orientationAnimation != null) return true
             if (event.actionMasked != MotionEvent.ACTION_MOVE) {
                 android.util.Log.i("MixFlipGesture", "action=${event.actionMasked} time=${event.eventTime} down=${event.downTime} x=${event.x} y=${event.y} sleeping=$sleeping")
             }
@@ -292,7 +389,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                     val dx = event.x - downX
                     val dy = event.y - downY
                     if (kotlin.math.abs(dx) > 90f * resources.displayMetrics.density && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.4f) {
-                        if (!isSleeping()) onTrackCommand(if (dx < 0) "next" else "previous")
+                        if (!isSleeping()) onTrackCommand(musicSwipeCommand(dx))
                     }
                     return true
                 }
@@ -392,7 +489,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
         private fun updateRhythmVisibility() {
             controls.forEach { button ->
                 val alpha = displayOptions.alpha(MusicDisplayOptions.CONTROLS, awakeProgress)
-                button.alpha = alpha * (.55f + .45f * awakeProgress)
+                button.alpha = alpha * (.55f + .45f * awakeProgress) * orientationAlpha
                 button.visibility = if (alpha > 0f) VISIBLE else INVISIBLE
                 button.isEnabled = displayOptions.shows(MusicDisplayOptions.CONTROLS, sleeping)
             }
@@ -485,6 +582,17 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                 button.layout(controlLeft, controlTop, controlLeft + controlSize, controlTop + controlSize)
             }
             lyricRect.set(lyricLeft, coverRect.bottom + 40f * scale, lyricRight, controlTop - 20f * scale)
+            baseCoverRect.set(coverRect)
+            baseLyricRect.set(lyricRect)
+            val fontScale = scale * resources.configuration.fontScale
+            fun slotHeight(size: Float, typeface: Typeface): Float {
+                text.textSize = size * fontScale
+                text.typeface = typeface
+                return text.fontMetrics.let { it.bottom - it.top } * 2f + 6f * fontScale
+            }
+            invertedLyricExtra = (slotHeight(62f, emphasisTypeface) + slotHeight(46.5f, systemTypeface) +
+                16f * scale - baseLyricRect.height()).coerceAtLeast(0f)
+            updateOrientationLayout()
             currentLyricLayout = null
             nextLyricLayout = null
             previousLyricLayout = null
@@ -498,6 +606,8 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
         }
 
         override fun onDetachedFromWindow() {
+            sensors.unregisterListener(this)
+            orientationAnimation?.let { orientationAnimation = null; it.cancel() }
             contentAnimation?.let { contentAnimation = null; it.cancel() }
             transition?.let { transition = null; it.cancel() }
             previousArtwork = null
@@ -554,7 +664,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
             paint.alpha = 255
             (artwork ?: previousArtwork)?.takeIf { coverAlpha > 0f }?.let { bitmap ->
                 val coverLayer = canvas.saveLayerAlpha(coverRect.left - 40f * scale, coverRect.top - 60f * scale,
-                    coverRect.right + 40f * scale, coverRect.bottom + 48f * scale, (255f * coverAlpha).toInt())
+                    coverRect.right + 40f * scale, coverRect.bottom + 60f * scale, (255f * coverAlpha * orientationAlpha).toInt())
                 val centerX = coverRect.centerX()
                 val centerY = coverRect.centerY()
                 val size = coverRect.width()
@@ -590,9 +700,12 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                 paint.color = 0xffb5b5b5.toInt()
                 canvas.drawCircle(centerX, centerY, size * .008f, paint)
                 if (awakeProgress > 0f) {
+                    canvas.save()
+                    canvas.scale(1f, 1f - 2f * invertedProgress, centerX, centerY)
                     canvas.saveLayerAlpha(coverRect.left, coverRect.top - 60f * scale,
                         coverRect.right + 40f * scale, coverRect.bottom, (255f * awakeProgress).toInt())
                     drawTonearm(canvas, scale)
+                    canvas.restore()
                     canvas.restore()
                 }
                 canvas.restoreToCount(coverLayer)
@@ -656,8 +769,10 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
                 else draw(value, if (previous == null) 1f else (progress - .5f) * 2f)
                 return progress >= 1f
             }
-            canvas.save()
+            if (orientationAlpha < 1f) canvas.saveLayerAlpha(lyricRect, (255f * orientationAlpha).toInt())
+            else canvas.save()
             canvas.clipRect(lyricRect)
+            canvas.rotate(180f * invertedProgress, lyricRect.centerX(), lyricRect.centerY())
             canvas.translate(lyricRect.left, lyricRect.top)
             if (drawLine(current, previousLyricLayout, lyricChangedAt, 0f, currentHeight, 255f,
                     displayOptions.alpha(MusicDisplayOptions.CURRENT_LYRIC, awakeProgress))) previousLyricLayout = null
@@ -755,15 +870,18 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
             val brightColors = intArrayOf(0x99f5f5f3.toInt(), 0xfff5f5f3.toInt(), 0xbbf5f5f3.toInt())
             val columnWidth = infoRect.width() / 3f
             columns.forEachIndexed { index, glyphs ->
-                val alpha = displayOptions.alpha(1 shl index, awakeProgress)
+                val alpha = displayOptions.alpha(1 shl index, awakeProgress) * orientationAlpha
                 if (alpha <= 0f) return@forEachIndexed
                 val bounds = RectF(infoRect.left + index * columnWidth, infoRect.top,
                     infoRect.left + (index + 1) * columnWidth, infoRect.bottom)
+                canvas.save()
+                canvas.rotate(180f * invertedProgress, bounds.centerX(), bounds.centerY())
                 drawVerticalColumn(canvas, glyphs, bounds,
                     sizes[index] * fontScale, ColorUtils.blendARGB(dimColors[index], brightColors[index], awakeProgress).let {
                         ColorUtils.setAlphaComponent(it, (Color.alpha(it) * alpha).toInt())
                     },
                     index == 1)
+                canvas.restore()
             }
         }
 

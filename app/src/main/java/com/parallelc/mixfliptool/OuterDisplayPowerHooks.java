@@ -18,7 +18,7 @@ import java.lang.reflect.Method;
 
 final class OuterDisplayPowerHooks {
     static final String ACTION = "com.parallelc.mixfliptool.OUTER_POWER";
-    static final int PROTOCOL = 2;
+    static final int PROTOCOL = 4;
     static final int PENDING = 3;
     static final String GESTURE_ACTION = "com.parallelc.mixfliptool.OUTER_GESTURE";
     private static final String TAG = "MixFlipPower";
@@ -44,6 +44,13 @@ final class OuterDisplayPowerHooks {
     private static Object touch;
     private static final int[] TOUCH_MODES = {30, 14};
     private static final int[] previousTouchModes = {-1, -1};
+    private static final Runnable finishDraw = () -> {
+        try {
+            synchronized (field(service, "mLock")) {
+                if (drawLock != null && drawLock.isHeld()) drawLock.release();
+            }
+        } catch (Throwable error) { Log.e(TAG, "Unable to release outer draw lock", error); }
+    };
     private static final Runnable suspend = () -> {
         try {
             synchronized (field(service, "mLock")) {
@@ -169,7 +176,11 @@ final class OuterDisplayPowerHooks {
                                         // This group has no system DreamService; notify PMS normally without starting the main-screen dream.
                                         call(target, "setWakefulnessLocked", 3, SystemClock.uptimeMillis(), 1000, 0, 0, null, null);
                                         call(target, "setSandmanSummonedLocked", false);
-                                        drawLock.acquire(300L);
+                                        // WakeLock's timeout releases on the main thread while holding its token lock,
+                                        // opposite to PMS's mLock -> token order here. Keep expiry on this same handler.
+                                        handler.removeCallbacks(finishDraw);
+                                        if (!drawLock.isHeld()) drawLock.acquire();
+                                        handler.postDelayed(finishDraw, 300L);
                                         handler.postDelayed(suspend, transition ? 6000L : 300L);
                                     } else {
                                         if (!brightLock.isHeld()) brightLock.acquire();
@@ -226,6 +237,7 @@ final class OuterDisplayPowerHooks {
 
     private static void stopDisplay() throws Throwable {
         if (handler != null) handler.removeCallbacks(suspend);
+        if (handler != null) handler.removeCallbacks(finishDraw);
         active = false;
         if (handler != null) handler.post(OuterDisplayPowerHooks::updateTouchGesture);
         for (PowerManager.WakeLock lock : new PowerManager.WakeLock[]{drawLock, brightLock, dozeLock}) {
