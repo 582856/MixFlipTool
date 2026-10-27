@@ -134,6 +134,11 @@ adb shell pm grant com.parallelc.mixfliptool android.permission.DUMP
 
 ## 发布日志
 
+### 1.3.7
+
+- 修复律动不显示问题
+- 新增外屏壁纸限制去除
+
 ### 1.3.6
 
 - 修复外屏息屏反复挂起引发的显示合成错误和内屏掉帧，优化外屏刷新调度。

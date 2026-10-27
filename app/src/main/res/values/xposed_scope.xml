@@ -1,7 +1,6 @@
 <resources>
     <string-array name="xposed_scope">
         <item>system</item>
-        <item>android</item>
         <item>com.android.systemui</item>
         <item>com.miui.aod</item>
     </string-array>
