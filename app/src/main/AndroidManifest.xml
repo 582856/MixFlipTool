@@ -49,7 +49,7 @@
             android:label="@string/title_activity_app_scale_settings" />
 
         <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="展开时显示外屏音乐，支持独立息屏；外屏应用解锁沿用 Root 或 Shizuku" />
+        <meta-data android:name="xposeddescription" android:value="外屏音乐独立显示、壁纸位置与旋转限制解除；外屏应用解锁支持 Root 或 Shizuku" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedsharedprefs" android:value="true" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />

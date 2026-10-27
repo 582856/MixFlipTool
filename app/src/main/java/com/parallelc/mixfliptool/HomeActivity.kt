@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.FlipToFront
 import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -79,6 +80,7 @@ class HomeActivity : ComponentActivity() {
         if (!isFinishing && checkPermissions()) {
             DualScreenService.preferences(this).edit().putBoolean("module_loaded", false).apply()
             DualScreenService.sync(this)
+            WallpaperSettings.sync(this)
         }
     }
 
@@ -100,13 +102,17 @@ class HomeActivity : ComponentActivity() {
 @Composable
 private fun FeatureScreen(openDualScreen: Boolean, onOpenApps: () -> Unit) {
     var showDualScreen by rememberSaveable { mutableStateOf(openDualScreen) }
-    LaunchedEffect(openDualScreen) { if (openDualScreen) showDualScreen = true }
+    var showWallpaper by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(openDualScreen) {
+        if (openDualScreen) { showWallpaper = false; showDualScreen = true }
+    }
     BackHandler(enabled = showDualScreen) { showDualScreen = false }
+    BackHandler(enabled = showWallpaper) { showWallpaper = false }
 
     Scaffold(topBar = {
-        if (showDualScreen) {
-            SmallTopAppBar(title = "外屏音乐显示", navigationIcon = {
-                IconButton(onClick = { showDualScreen = false }, Modifier.padding(start = 12.dp)) {
+        if (showDualScreen || showWallpaper) {
+            SmallTopAppBar(title = if (showWallpaper) "外屏壁纸限制解除" else "外屏音乐显示", navigationIcon = {
+                IconButton(onClick = { showDualScreen = false; showWallpaper = false }, Modifier.padding(start = 12.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
                 }
             })
@@ -123,17 +129,46 @@ private fun FeatureScreen(openDualScreen: Boolean, onOpenApps: () -> Unit) {
                     bottom = 12.dp + padding.calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (showDualScreen) {
+            if (showWallpaper) {
+                WallpaperRestrictionSettings()
+            } else if (showDualScreen) {
                 DualScreenSettings()
             } else {
                 FeatureItem("外屏应用解锁", "管理外屏应用与缩放比例", Icons.Default.Apps, onOpenApps)
                 FeatureItem("外屏音乐显示", "设置亮屏与息屏时显示的音乐元素", Icons.Default.FlipToFront) {
                     showDualScreen = true
                 }
+                FeatureItem("外屏壁纸限制解除", "自由调整壁纸位置与双指旋转", Icons.Default.Wallpaper) {
+                    showWallpaper = true
+                }
                 AppUpdateItem()
             }
         }
     }
+}
+
+@Composable
+private fun WallpaperRestrictionSettings() {
+    val context = LocalContext.current
+    val preferences = remember { WallpaperSettings.preferences(context) }
+    var position by remember { mutableStateOf(preferences.getBoolean(WallpaperSettings.POSITION, false)) }
+    var rotation by remember { mutableStateOf(preferences.getBoolean(WallpaperSettings.ROTATION, false)) }
+    var scale by remember { mutableStateOf(preferences.getBoolean(WallpaperSettings.SCALE, false)) }
+    DualScreenToggle("去除位置限制", "允许人像自由移动，保存后保留位置", position, true) {
+        position = it
+        WallpaperSettings.set(context, WallpaperSettings.POSITION, it)
+    }
+    DualScreenToggle("去除旋转限制", "双指按住人像，顺时针或逆时针转动", rotation, true) {
+        rotation = it
+        WallpaperSettings.set(context, WallpaperSettings.ROTATION, it)
+    }
+    DualScreenToggle("去除缩放限制", "允许双指缩放超出系统原有的最小和最大比例", scale, true) {
+        scale = it
+        WallpaperSettings.set(context, WallpaperSettings.SCALE, it)
+    }
+    Text("请在 LSPosed 的 MixFlipTool 作用域中勾选“息屏显示”，重新打开外屏自选壁纸编辑器。已安装独立“Flip 人像自由移动”模块时，请先停用它。",
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
 }
 
 @Composable

@@ -13,9 +13,10 @@ class PrivilegedBridgeProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        if (method == "dualScreenConfig") {
+        if (method == "dualScreenConfig" || method == "wallpaperConfig") {
             check(Binder.getCallingUid() == 1000 || Binder.getCallingUid() == 0) { "System caller required" }
-            return DualScreenService.configuration(checkNotNull(context))
+            return if (method == "wallpaperConfig") WallpaperSettings.configuration(checkNotNull(context))
+                else DualScreenService.configuration(checkNotNull(context))
         }
         check(Binder.getCallingUid() == 0 || Binder.getCallingUid() == 2000) { "Privileged caller required" }
         require(method == "applicationThread")

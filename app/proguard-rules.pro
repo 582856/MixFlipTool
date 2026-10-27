@@ -25,7 +25,6 @@
 -keep class com.parallelc.mixfliptool.LegacyDualScreenEntry { *; }
 -dontwarn io.github.libxposed.api.**
 -dontwarn de.robv.android.xposed.**
--keep class com.netease.cloudmusic.utils.xt { *; }
 -keepclassmembers class rikka.shizuku.Shizuku {
     private static *** newProcess(java.lang.String[], java.lang.String[], java.lang.String);
 }

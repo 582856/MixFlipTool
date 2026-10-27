@@ -287,7 +287,7 @@ class MusicPresentation(context: Context, val display: Display, private val onTr
         private var nextLyricChangedAt = 0L
         private val componentResult = runCatching { PlayerRhythmComponent(context) }
         private val component = componentResult.getOrNull()
-        val rhythmError = if (component != null) "" else "原版律动组件暂不可用，请确认已安装网易云 9.6.10"
+        val rhythmError = if (component != null) "" else "律动组件初始化失败"
         private var cameraOnTop = false
         private val cameraBounds = RectF()
         private val coverRect = RectF()
