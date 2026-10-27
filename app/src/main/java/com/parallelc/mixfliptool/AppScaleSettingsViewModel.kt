@@ -28,7 +28,7 @@ class AppScaleSettingsViewModel(private val context: Context) : ViewModel() {
     private val appScaleManager = AppScaleManager(context)
     private var loadJob: Job? = null
 
-    private val _appList = MutableStateFlow<List<AppInfo>>(emptyList())
+    private val _appList = MutableStateFlow(AppListCache.peek()?.sortedBy { it.appName } ?: emptyList())
     val appList: StateFlow<List<AppInfo>> = _appList
 
     private val uiPreferences = context.getSharedPreferences("ui_preferences", Context.MODE_PRIVATE)
@@ -40,7 +40,7 @@ class AppScaleSettingsViewModel(private val context: Context) : ViewModel() {
         uiPreferences.edit().putBoolean("show_system_apps", show).apply()
     }
 
-    private val _isRefreshing = MutableStateFlow(true)
+    private val _isRefreshing = MutableStateFlow(_appList.value.isEmpty())
     val isRefreshing: StateFlow<Boolean> = _isRefreshing
 
     private val _loadError = MutableStateFlow<String?>(null)
@@ -85,20 +85,33 @@ class AppScaleSettingsViewModel(private val context: Context) : ViewModel() {
             _isRefreshing.value = forceRefresh || _appList.value.isEmpty()
             _loadError.value = null
             try {
-                val apps = withContext(Dispatchers.IO) { AppListCache.load(context, forceRefresh) }
                 val preferences = withContext(Dispatchers.IO) { appScaleManager.getAllPreferences() }
-                _appList.value = apps.map { it.copy(scale = preferences[it.packageName] ?: "") }
-                    .sortedWith(compareBy({ it.scale.isEmpty() }, { it.appName }))
+                if (!forceRefresh) {
+                    val cached = withContext(Dispatchers.IO) { AppListCache.cached(context) }
+                    if (cached != null) {
+                        showApplications(cached, preferences)
+                        _isRefreshing.value = false
+                    }
+                }
+                val apps = withContext(Dispatchers.IO) { AppListCache.load(context, forceRefresh) }
+                showApplications(apps, preferences)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 Log.e("mixfliptool", "获取应用列表失败", exception)
-                _loadError.value = "应用列表加载失败，请下拉刷新。"
-                Toast.makeText(context, "获取应用列表失败！", Toast.LENGTH_SHORT).show()
+                if (_appList.value.isEmpty() || forceRefresh) {
+                    _loadError.value = "应用列表加载失败，请下拉刷新。"
+                    Toast.makeText(context, "获取应用列表失败！", Toast.LENGTH_SHORT).show()
+                }
             } finally {
                 _isRefreshing.value = false
             }
         }
+    }
+
+    private fun showApplications(apps: List<AppInfo>, preferences: Map<String, String>) {
+        _appList.value = apps.map { it.copy(scale = preferences[it.packageName] ?: "") }
+            .sortedWith(compareBy({ it.scale.isEmpty() }, { it.appName }))
     }
 
     fun settingAppScale(packageName: String, scale: String) {

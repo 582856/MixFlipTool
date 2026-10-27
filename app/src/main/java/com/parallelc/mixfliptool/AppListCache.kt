@@ -21,12 +21,54 @@ internal object AppListCache {
 
     @Volatile private var memory: Snapshot? = null
 
-    private fun cacheFile(context: Context) = AtomicFile(File(context.cacheDir, "installed-apps-v1.bin"))
+    private fun cacheFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "installed-apps-v1.bin"))
+    private fun legacyCacheFile(context: Context) = AtomicFile(File(context.cacheDir, "installed-apps-v1.bin"))
 
-    fun exists(context: Context) = memory != null || cacheFile(context).baseFile.exists()
+    fun exists(context: Context) = memory != null || cacheFile(context).baseFile.exists() ||
+        legacyCacheFile(context).baseFile.exists()
+
+    fun peek(): List<AppInfo>? = memory?.apps
+
+    fun cached(context: Context): List<AppInfo>? {
+        memory?.let { return it.apps }
+        return synchronized(this) {
+            memory?.apps ?: readSnapshot(context)?.also { memory = it }?.apps
+        }
+    }
+
+    private fun readSnapshot(context: Context): Snapshot? = runCatching {
+        val target = cacheFile(context)
+        val legacy = legacyCacheFile(context)
+        val source = if (target.baseFile.exists() || File(target.baseFile.path + ".bak").exists()) target else legacy
+        val snapshot = DataInputStream(source.openRead().buffered()).use { input ->
+            if (input.readInt() != 1) return@use null
+            val header = Snapshot(input.readInt(), input.readUTF(), input.readInt(), emptyList())
+            val count = input.readInt()
+            require(count in 2..10000)
+            header.copy(apps = List(count) {
+                val packageName = input.readUTF()
+                val appName = input.readUTF()
+                val isSystem = input.readBoolean()
+                val size = input.readInt()
+                require(size in 1..1048576)
+                val bytes = ByteArray(size).also(input::readFully)
+                val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, size))
+                AppInfo(BitmapDrawable(context.resources, bitmap), appName, packageName, "", isSystem)
+            })
+        }
+        if (snapshot != null) {
+            if (source === legacy && !legacy.baseFile.renameTo(target.baseFile)) {
+                Log.w("mixfliptool", "应用列表缓存迁移失败，将在刷新时保存")
+            }
+            Log.d("mixfliptool", "应用列表缓存：disk (${snapshot.apps.size})")
+        }
+        snapshot
+    }.getOrNull()
 
     @Synchronized
     fun load(context: Context, forceRefresh: Boolean = false): List<AppInfo> {
+        // A previous boot's list stays available while package changes are checked in the background.
+        cached(context)
         val pm = context.packageManager
         val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val configuration = context.resources.configuration.let {
@@ -39,30 +81,6 @@ internal object AppListCache {
             memory?.takeIf(::isCurrent)?.let {
                 Log.d("mixfliptool", "应用列表缓存：memory (${it.apps.size})")
                 return it.apps
-            }
-            val disk = runCatching {
-                DataInputStream(cacheFile(context).openRead().buffered()).use { input ->
-                    if (input.readInt() != 1) return@use null
-                    val header = Snapshot(input.readInt(), input.readUTF(), input.readInt(), emptyList())
-                    if (!isCurrent(header)) return@use null
-                    val count = input.readInt()
-                    require(count in 2..10000)
-                    header.copy(apps = List(count) {
-                        val packageName = input.readUTF()
-                        val appName = input.readUTF()
-                        val isSystem = input.readBoolean()
-                        val size = input.readInt()
-                        require(size in 1..1048576)
-                        val bytes = ByteArray(size).also(input::readFully)
-                        val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, size))
-                        AppInfo(BitmapDrawable(context.resources, bitmap), appName, packageName, "", isSystem)
-                    })
-                }
-            }.getOrNull()
-            if (disk != null) {
-                memory = disk
-                Log.d("mixfliptool", "应用列表缓存：disk (${disk.apps.size})")
-                return disk.apps
             }
         }
 
