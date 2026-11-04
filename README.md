@@ -1,3 +1,5 @@
+[下载最新版本](https://codeberg.org/jianchen/MixFlipTool/releases/latest) · [完整更新记录](CHANGELOG.md)
+
 # MixFlipTool
 
 @酷安：[KuaKuaC](https://www.coolapk.com/u/9521915)
@@ -8,7 +10,7 @@
 
 ## 此 fork 的功能与安装
 
-- [下载最新版本](https://github.com/582856/MixFlipTool/releases/latest)。更新此 fork 可直接覆盖安装并保留设置；从不同签名的原版迁移时需先卸载原版。
+- [下载最新版本](https://codeberg.org/jianchen/MixFlipTool/releases/latest)。更新此 fork 可直接覆盖安装并保留设置；从不同签名的原版迁移时需先卸载原版。
 - 首次打开时，在同一个权限页面完成 Root 或 Shizuku 授权、应用列表授权；权限有效时不再显示引导。
 - 主页提供“外屏应用解锁”“外屏音乐显示”“外屏壁纸限制解除”和“检查更新”。应用列表支持缓存、搜索、显示系统应用和下拉刷新。
 - “外屏音乐显示”依赖 LSPosed/Vector。启用模块并勾选“系统框架（system）”和“系统界面（com.android.systemui）”后重启；外屏应用解锁仍沿用 Root/Shizuku，无需启用模块。
